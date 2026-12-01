@@ -58,6 +58,9 @@ const api = {
   updateInstall: invoke('updateInstall'),
   updateStatus: invoke('updateStatus'),
   newsFetch: invoke('newsFetch'),
+  // 新闻 AI 情绪分析（云 LLM）
+  llmTest: invoke('llmTest'),
+  aiNewsSignals: invoke('aiNewsSignals'),
   // push 订阅
   on: (channel: string, cb: (...args: unknown[]) => void) => {
     const valid = Object.values(IPC.push as Record<string, string>)

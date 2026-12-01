@@ -15,11 +15,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PetStage from './PetStage.vue'
 import NewsTicker from './NewsTicker.vue'
 import BubbleLayer from './BubbleLayer.vue'
-import { api, onPetState, onAlert, onNotice, onQuote, onSettingsChanged, onSoundPlay, onScreenSignal } from '../api'
+import { api, onPetState, onAlert, onNotice, onQuote, onSettingsChanged, onSoundPlay, onScreenSignal, onAiNewsSignal } from '../api'
 import {
   crossDirection, crossLabel,
   type AlertEvent, type PetState, type QuoteSnapshot, type SystemNotice,
-  type AppSettings, type SoundKind, type ScreenSignal,
+  type AppSettings, type SoundKind, type ScreenSignal, type AiNewsSignal,
 } from '@shared/index'
 
 const stage = ref<InstanceType<typeof PetStage>>()
@@ -95,6 +95,14 @@ onMounted(async () => {
       kind: 'alert',
       text: `⚠ ${e.secName} ${crossLabel(e.signal)}（5分钟）`,
       tone: crossDirection(e.signal) === 'up' ? 'up' : 'down',
+    }, 8000)
+  })
+  // 新闻 AI 情绪研判：明确标注「AI·仅供参考」，与技术指标信号区分；音效由主进程统一推送
+  onAiNewsSignal((e: AiNewsSignal) => {
+    pushBubble({
+      kind: 'alert',
+      text: `📰 AI·${e.secName} ${e.direction === 'up' ? '偏利好' : e.direction === 'down' ? '偏利空' : '中性'}（${e.confidence}%）`,
+      tone: e.direction === 'up' ? 'up' : e.direction === 'down' ? 'down' : 'neutral',
     }, 8000)
   })
   onNotice((n: SystemNotice) => {

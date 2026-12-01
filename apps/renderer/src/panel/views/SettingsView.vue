@@ -162,6 +162,51 @@
     </div>
 
     <div class="card">
+      <h2>新闻 AI 情绪分析 <span class="tag-beta">云 LLM</span></h2>
+      <label class="row">
+        <span>启用新闻 AI 分析</span>
+        <input type="checkbox" v-model="s.llm.enabled" @change="save" />
+      </label>
+      <label class="row">
+        <span>将研判推送为盘中提醒</span>
+        <input type="checkbox" v-model="s.llm.alertEnabled" @change="save" :disabled="!s.llm.enabled" />
+      </label>
+      <label class="row">
+        <span>Base URL（OpenAI 兼容）</span>
+        <input type="text" class="llm-input" v-model="s.llm.baseUrl" @change="save"
+               placeholder="https://api.deepseek.com" />
+      </label>
+      <label class="row">
+        <span>API Key</span>
+        <input type="password" class="llm-input" v-model="s.llm.apiKey" @change="save"
+               placeholder="留空则不启用" autocomplete="off" />
+      </label>
+      <label class="row">
+        <span>模型名</span>
+        <input type="text" class="llm-input" v-model="s.llm.model" @change="save"
+               placeholder="deepseek-flash" />
+      </label>
+      <div class="row">
+        <span>常用模型名</span>
+        <button class="mini" @click="setLlmModel('deepseek-flash')">deepseek-flash</button>
+        <button class="mini" @click="setLlmModel('deepseek-v4-pro')">deepseek-v4-pro</button>
+      </div>
+      <div class="row">
+        <button class="mini" @click="testLlm" :disabled="testingLlm || !s.llm.apiKey.trim()">
+          {{ testingLlm ? '测试中…' : '测试连接' }}
+        </button>
+        <span v-if="llmTestMsg" :class="llmTestMsg.ok ? 'test-ok' : 'test-fail'" class="test-msg"
+              :title="llmTestMsg.message">{{ llmTestMsg.message }}</span>
+      </div>
+      <div class="hint">
+        每 5 分钟分析一次<b>新增</b>的财经快讯，用云 LLM 判断其关联股票/ETF 的利好利空倾向，盘中置信度 ≥60% 时弹桌宠气泡提醒。费用按量由服务商收取，已分析的新闻不会重复送。<br />
+        支持任意 OpenAI 兼容服务：DeepSeek、通义百炼、智谱 GLM、自建服务——填对 Base URL / Key / 模型名即可，Key 只存本机、不会上传。<br />
+        <b>DeepSeek 旧模型名 deepseek-chat / deepseek-reasoner 已停用</b>，请用上面的快捷按钮切换；老配置升级后会自动迁移为 deepseek-flash。<br />
+        <b>提醒标注「AI · 仅供参考」，是新闻情绪判断而非买卖建议，请自行核实决策。</b>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>交易纪律</h2>
       <label class="row">
         <span>防追高阈值（涨幅 ≥ 则提醒，0 = 关闭）</span>
@@ -231,6 +276,31 @@ const s = ref<AppSettings | null>(null)
 const skins = ref<SkinInfo[]>([])
 const history = ref<AlertEvent[]>([])
 const reports = ref<ClosingReport[]>([])
+const testingLlm = ref(false)
+const llmTestMsg = ref<{ ok: boolean; message: string } | null>(null)
+
+/** 一键填入常用 DeepSeek 模型名并保存（旧名已停用，避免手填报 400） */
+async function setLlmModel(model: string): Promise<void> {
+  if (!s.value) return
+  s.value.llm.model = model
+  llmTestMsg.value = null
+  await save()
+}
+
+/** 测试 LLM 连通性：先保存当前配置再测，避免改了没存导致测的是旧值 */
+async function testLlm(): Promise<void> {
+  if (!s.value || testingLlm.value) return
+  testingLlm.value = true
+  llmTestMsg.value = null
+  try {
+    await save()
+    llmTestMsg.value = await api.llmTest()
+  } catch (e) {
+    llmTestMsg.value = { ok: false, message: e instanceof Error ? e.message : String(e) }
+  } finally {
+    testingLlm.value = false
+  }
+}
 
 onMounted(async () => {
   s.value = await api.settingsGet()
@@ -403,4 +473,16 @@ h2 {
 .report-head { display: flex; justify-content: space-between; margin-bottom: 5px; color: var(--text); }
 .report-body { color: var(--text-secondary); margin-bottom: 4px; }
 .report-line { color: var(--text-tertiary); margin-top: 3px; }
+.llm-input {
+  flex: 1; min-width: 0; padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 12px;
+  font-family: 'SF Mono', Consolas, monospace;
+}
+.test-msg { font-size: 11px; max-width: 460px; line-height: 1.5; overflow-wrap: anywhere; }
+.test-ok { color: #2e7d32; }
+.test-fail { color: #c62828; }
+.tag-beta {
+  font-size: 9px; padding: 1px 6px; border-radius: 8px; background: var(--accent);
+  color: #fff; margin-left: 6px; letter-spacing: 0;
+}
 </style>

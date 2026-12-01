@@ -9,6 +9,7 @@ import { bindFetch as bindFund } from './data-source/FundAdapter.ts'
 import { QuoteScheduler } from './scheduler/QuoteScheduler.ts'
 import { AlertEngine, isDndNow } from './alert/AlertEngine.ts'
 import { ScreenSignalService } from './alert/ScreenSignalService.ts'
+import { LlmNewsService, ALERT_MIN_CONFIDENCE } from './alert/LlmNewsService.ts'
 import { SpeedTracker, limitStateOf } from './alert/intraday.ts'
 import { enrichDerived } from './alert/derivedMetrics.ts'
 import { portfolioPct, resolvePetState, baseMoodState, type MoodThresholds } from './pet/petState.ts'
@@ -20,7 +21,7 @@ import { setPetWindow } from './windows/petWindowAccess.ts'
 import { KlineService, bindFetch as bindKline } from './kline/KlineService.ts'
 import { UpdateService } from './update/UpdateService.ts'
 import { NewsService } from './news/NewsService.ts'
-import { IPC, phaseOf, isTradingDay, MARKET_INDICES, calcPosition, dsSourceLabel, DEFAULT_SETTINGS, DEFAULT_REST_RANGES, crossDirection, type AppSettings, type QuoteSnapshot, type WatchItem, type PetState, type ClosingReport, type TimeAlert, type SoundKind, type ScreenSignal } from '../../../packages/shared/src/index.ts'
+import { IPC, phaseOf, isTradingDay, MARKET_INDICES, calcPosition, dsSourceLabel, DEFAULT_SETTINGS, DEFAULT_REST_RANGES, crossDirection, type AppSettings, type QuoteSnapshot, type WatchItem, type PetState, type ClosingReport, type TimeAlert, type SoundKind, type ScreenSignal, type AiNewsSignal } from '../../../packages/shared/src/index.ts'
 import { pathToFileURL } from 'node:url'
 
 const IS_DEV = !!process.env.PETTICKER_DEV
@@ -80,6 +81,10 @@ let updateSvc: UpdateService
 let updateTimer: NodeJS.Timeout | null = null
 /** 今日新闻服务（东方财富快讯） */
 let newsSvc: NewsService
+/** 新闻 AI 情绪分析服务（云 LLM，每 5 分钟增量分析） */
+let aiNewsSvc: LlmNewsService
+/** AI 新闻分析定时器 */
+let aiNewsTimer: NodeJS.Timeout | null = null
 /** 桌宠窗口本次交互是否发生过位移（用于区分单击/拖拽） */
 let petMoved = false
 /** 老板键隐身态：只影响当前运行期，不写 petVisible，避免下次启动"桌宠不见了" */
@@ -276,6 +281,12 @@ function start(): void {
   })
 
   newsSvc = new NewsService(doFetch, log)
+  aiNewsSvc = new LlmNewsService({
+    store,
+    getNews: () => newsSvc.getNews(),
+    getLlm: () => settings.llm ?? DEFAULT_SETTINGS.llm,
+    log,
+  })
 
   registerIpc({
     store, dsm, scheduler,
@@ -340,6 +351,10 @@ function start(): void {
     news: {
       getNews: (force) => newsSvc.getNews(force),
     },
+    aiNews: {
+      testLlm: () => aiNewsSvc.testConnection(),
+      listSignals: (limit) => store.listAiNewsSignals(limit),
+    },
   })
   // 启动时同步一次自启设置，防止系统侧被外部改动后与设置页不一致
   try { applyAutoStart(settings.autoStart) } catch (e) { log('同步开机自启失败:', e) }
@@ -353,11 +368,12 @@ function start(): void {
   scheduler.start(settings.pollIntervalMs)
   startClipboardWatch()
   startUpdateCheck()
+  startAiNewsAnalysis()
 
   app.on('online', () => { dsm.setOnline(true); scheduler.start(settings.pollIntervalMs) })
   app.on('offline', () => { dsm.setOnline(false); broadcast(IPC.push.systemNotice, { type: 'network', message: '网络已断开' }) })
   app.on('window-all-closed', () => { /* 托盘常驻 */ })
-  app.on('before-quit', () => { try { globalShortcut.unregisterAll() } catch { /* 已退出 */ } stopTimeAlerts(); stopUpdateCheck(); scheduler.stop(); dsm.dispose(); stopClipboardWatch(); roamCtrl?.stop(); store.close() })
+  app.on('before-quit', () => { try { globalShortcut.unregisterAll() } catch { /* 已退出 */ } stopTimeAlerts(); stopUpdateCheck(); stopAiNewsAnalysis(); scheduler.stop(); dsm.dispose(); stopClipboardWatch(); roamCtrl?.stop(); store.close() })
 }
 
 /* ---------- 软件更新检查 ---------- */
@@ -380,6 +396,52 @@ function startUpdateCheck(): void {
 
 function stopUpdateCheck(): void {
   if (updateTimer) { clearInterval(updateTimer); updateTimer = null }
+}
+
+/* ---------- 新闻 AI 情绪分析（云 LLM，每 5 分钟增量） ---------- */
+
+/** 首次分析延迟：启动后 20 秒，不与启动/首轮行情抢网络 */
+const AI_NEWS_FIRST_DELAY_MS = 20_000
+const AI_NEWS_INTERVAL_MS = 5 * 60_000
+
+/**
+ * 启动新闻 AI 分析定时器。严格按设置开关走：llm.enabled=false 或不及时段都不烧 token。
+ * 分析结果只在连续竞价时段推送提醒（盘前/盘后仍分析记录，但不打扰用户）。
+ */
+function startAiNewsAnalysis(): void {
+  stopAiNewsAnalysis()
+  // 首延迟后跑一次，之后每 5 分钟；开关关闭时定时器仍在但 analyze 内部会立即返回（成本低），
+  // 这样用户在设置页打开开关后最多等 5 分钟即生效，不必重启。
+  setTimeout(() => { void runAiNewsAnalysis() }, AI_NEWS_FIRST_DELAY_MS).unref?.()
+  aiNewsTimer = setInterval(() => { void runAiNewsAnalysis() }, AI_NEWS_INTERVAL_MS)
+  aiNewsTimer.unref?.()
+}
+
+function stopAiNewsAnalysis(): void {
+  if (aiNewsTimer) { clearInterval(aiNewsTimer); aiNewsTimer = null }
+}
+
+/** 跑一轮分析并按开关/置信度决定是否推送提醒 */
+async function runAiNewsAnalysis(): Promise<void> {
+  const llm = settings.llm ?? DEFAULT_SETTINGS.llm
+  if (!llm.enabled || !llm.apiKey.trim()) return
+  let signals: AiNewsSignal[]
+  try { signals = await aiNewsSvc.analyze() } catch (e) { log('新闻 AI 分析异常:', e); return }
+  if (!signals.length || !llm.alertEnabled) return
+  // 盘中才提醒；分析本身照常落库，用户可在面板回看盘前/盘后的研判
+  if (phaseOf(new Date()) !== 'continuous') return
+
+  // 只推置信度达标的明确方向，flat 仅落库不响；一轮多条也只播一次音效/桌宠动作，避免轰炸
+  const notable = signals.filter((s) => s.direction !== 'flat' && s.confidence >= ALERT_MIN_CONFIDENCE)
+  if (!notable.length) return
+  for (const s of notable) broadcast(IPC.push.aiNewsSignal, s)
+  const first = notable[0]
+  alertHoldUntil = Date.now() + 8000
+  lastAlertDirection = first.direction === 'down' ? 'down' : 'up'
+  lastAlertKind = lastAlertDirection
+  playSound(lastAlertKind)
+  pushPetState()
+  setTimeout(pushPetState, 8000).unref?.()
 }
 
 /* ---------- 剪贴板侦听（P2） ---------- */

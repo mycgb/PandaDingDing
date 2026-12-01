@@ -42,6 +42,11 @@ export interface IpcDeps {
   news: {
     getNews(force?: boolean): Promise<import('../../../../packages/shared/src/index.ts').NewsResult>
   }
+  /** 新闻 AI 情绪分析（云 LLM） */
+  aiNews?: {
+    testLlm(): Promise<import('../../../../packages/shared/src/index.ts').LlmTestResult>
+    listSignals(limit?: number): import('../../../../packages/shared/src/index.ts').AiNewsSignal[]
+  }
 }
 
 // secId = 市场号.代码。市场号含 A股0/1、港股116、美股105/106/107、场外基金150；
@@ -254,4 +259,11 @@ export function registerIpc(deps: IpcDeps): void {
   on(IPC.invoke.updateStatus, () => deps.update?.status() ?? { info: null, progress: null })
   // 今日新闻：force 必须是布尔（防渲染层误传对象）；拉取失败由 service 兜底返回缓存
   on(IPC.invoke.newsFetch, (_e, force?: unknown) => deps.news.getNews(force === true))
+  // 新闻 AI：测试 LLM 连通性（用当前设置里的 key，不落库）
+  on(IPC.invoke.llmTest, () => deps.aiNews?.testLlm() ?? { ok: false, message: 'AI 分析服务不可用' })
+  // 读取最近的 AI 新闻研判（面板展示）
+  on(IPC.invoke.aiNewsSignals, (_e, limit?: unknown) => {
+    const n = typeof limit === 'number' && Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.trunc(limit))) : 100
+    return deps.aiNews?.listSignals(n) ?? []
+  })
 }

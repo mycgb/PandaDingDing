@@ -45,13 +45,38 @@
 
       <p class="hint">开启「自动刷新」后每 5 分钟自动更新；也可点「刷新」立即拉取。点击标题在浏览器中打开原文，点击「相关」名称查看该股行情。数据来自东方财富，仅供参考，不构成投资建议。</p>
     </div>
+
+    <div class="card">
+      <div class="head">
+        <div>
+          <h2>AI 情绪研判 <span class="tag-beta">云 LLM</span></h2>
+          <p class="sub" v-if="llmOn">每 5 分钟分析新增快讯 · 最近 {{ aiSignals.length }} 条记录</p>
+          <p class="sub" v-else>未启用：在「设置 → 新闻 AI 情绪分析」填写 Key 并开启</p>
+        </div>
+        <button class="refresh" :disabled="loadingAi" @click="loadAiSignals">↻ 刷新</button>
+      </div>
+      <div v-if="!aiSignals.length" class="empty">暂无 AI 研判记录</div>
+      <ul v-else class="ai-list">
+        <li v-for="sig in aiSignals" :key="sig.id" class="ai-item">
+          <div class="ai-row1">
+            <span class="ai-dir" :class="sig.direction">{{ dirLabel(sig.direction) }}</span>
+            <a class="ai-name" :href="quoteUrl(sig.secId)" @click.prevent="open(quoteUrl(sig.secId))">{{ sig.secName }}</a>
+            <span class="ai-conf">置信 {{ sig.confidence }}%</span>
+            <span class="ai-time">{{ shortTime(sig.triggeredAt) }}</span>
+          </div>
+          <div class="ai-reason">{{ sig.reason || '（无理由）' }}</div>
+          <div class="ai-from">来源：{{ sig.newsTitle }}</div>
+        </li>
+      </ul>
+      <p class="hint">AI 研判是新闻情绪倾向，不是涨跌预测，也不是买卖建议，仅供参考，请自行核实决策。</p>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../api'
-import type { NewsItem } from '@shared/index'
+import type { NewsItem, AiNewsSignal } from '@shared/index'
 
 const PAGE_SIZE = 10
 /** 自动刷新间隔：与主进程 5 分钟缓存节奏一致，不额外制造请求 */
@@ -63,7 +88,21 @@ const fetchedAt = ref(0)
 const page = ref(1)
 const autoRefresh = ref(true)
 const savingAuto = ref(false)
+const aiSignals = ref<AiNewsSignal[]>([])
+const llmOn = ref(false)
+const loadingAi = ref(false)
 let autoTimer: ReturnType<typeof setInterval> | null = null
+
+function dirLabel(d: AiNewsSignal['direction']): string {
+  return d === 'up' ? '利好' : d === 'down' ? '利空' : '中性'
+}
+
+async function loadAiSignals(): Promise<void> {
+  if (loadingAi.value) return
+  loadingAi.value = true
+  try { aiSignals.value = await api.aiNewsSignals(100) } catch { aiSignals.value = [] }
+  finally { loadingAi.value = false }
+}
 const totalPages = computed(() => Math.max(1, Math.ceil(items.value.length / PAGE_SIZE)))
 const pagedItems = computed(() => items.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
 /** 翻页必须钳制边界：快速连点时 Vue 还没重渲染、按钮 disabled 仍是旧值，裸 page++ 会越过末页变成空页 */
@@ -138,9 +177,11 @@ onMounted(async () => {
   try {
     const s = await api.settingsGet()
     autoRefresh.value = s.newsAutoRefresh !== false
+    llmOn.value = !!(s.llm?.enabled && s.llm?.apiKey?.trim())
   } catch { autoRefresh.value = true }
   applyAutoTimer()
   await refresh(false)
+  await loadAiSignals()
 })
 onBeforeUnmount(() => { if (autoTimer) { clearInterval(autoTimer); autoTimer = null } })
 </script>
@@ -178,4 +219,19 @@ h2 { font-size: 12px; color: var(--text-secondary); margin: 0 0 6px; font-weight
 .pg:disabled { opacity: .4; cursor: default; }
 .pg-info { font-size: 12px; color: var(--text-secondary); }
 .hint { font-size: 12px; color: var(--text-tertiary); line-height: 1.6; margin: 14px 0 0; }
+.tag-beta { font-size: 9px; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: #fff; margin-left: 6px; letter-spacing: 0; }
+.ai-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.ai-item { padding: 11px 0; border-bottom: 1px solid var(--border-soft); }
+.ai-item:last-child { border-bottom: none; }
+.ai-row1 { display: flex; align-items: center; gap: 10px; }
+.ai-dir { flex: none; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px; }
+.ai-dir.up { color: #c62828; background: rgba(198,40,40,.08); }
+.ai-dir.down { color: #2e7d32; background: rgba(46,125,50,.08); }
+.ai-dir.flat { color: var(--text-tertiary); background: var(--bg); }
+.ai-name { font-size: 13px; font-weight: 600; color: var(--text); text-decoration: none; cursor: pointer; }
+.ai-name:hover { color: var(--accent); }
+.ai-conf { font-size: 11px; color: var(--text-secondary); }
+.ai-time { font: 11px 'SF Mono', Consolas, monospace; color: var(--text-tertiary); margin-left: auto; }
+.ai-reason { margin: 7px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-secondary); }
+.ai-from { margin: 5px 0 0; font-size: 11px; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

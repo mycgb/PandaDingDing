@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
-  DEFAULT_SETTINGS, type AlertRule, type AppSettings, type AlertEvent, type WatchItem, type MarketType,
-  type ClosingReport, type TimeAlert, type ScreenItem, type CrossSignal, type ScreenSignal,
+  DEFAULT_SETTINGS, normalizeLlmSettings, type AlertRule, type AppSettings, type AlertEvent, type WatchItem, type MarketType,
+  type ClosingReport, type TimeAlert, type ScreenItem, type CrossSignal, type ScreenSignal, type AiNewsSignal,
 } from '../../../../packages/shared/src/index.ts'
 
 type Row = Record<string, unknown>
@@ -16,6 +16,7 @@ const MIGRATIONS: { version: number; file: string }[] = [
   { version: 3, file: '003_time_alerts.sql' },
   { version: 4, file: '004_position.sql' },
   { version: 5, file: '005_screen_watchlist.sql' },
+  { version: 6, file: '006_ai_news.sql' },
 ]
 
 export class DataStore {
@@ -157,6 +158,46 @@ export class DataStore {
       })
     }
     return map
+  }
+
+  /* ---------- ai news signals（新闻 AI 情绪研判） ---------- */
+
+  insertAiNewsSignal(s: Omit<AiNewsSignal, 'id'>): AiNewsSignal {
+    const r = this.db.prepare(`
+      INSERT INTO ai_news_signals (sec_id, sec_name, news_id, news_title, direction, confidence, reason, model)
+      VALUES (?,?,?,?,?,?,?,?)
+    `).run(s.secId, s.secName, s.newsId, s.newsTitle, s.direction, s.confidence, s.reason, s.model)
+    return { ...s, id: Number(r.lastInsertRowid) }
+  }
+
+  /** 最近的 AI 研判（面板展示，默认 100 条） */
+  listAiNewsSignals(limit = 100): AiNewsSignal[] {
+    const n = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.trunc(limit))) : 100
+    const rows = this.db.prepare('SELECT * FROM ai_news_signals ORDER BY id DESC LIMIT ?').all(n) as Row[]
+    return rows.map((r) => this.mapAiSignal(r))
+  }
+
+  /** 已分析过的新闻 id 集合（增量去重，控制 token 费用） */
+  analyzedNewsIds(): Set<string> {
+    const rows = this.db.prepare('SELECT news_id FROM ai_news_processed').all() as Row[]
+    return new Set(rows.map((r) => String(r.news_id)))
+  }
+
+  /** 标记新闻已分析（无论是否有信号，避免下次重复烧 token） */
+  markNewsAnalyzed(newsId: string): void {
+    this.db.prepare(
+      'INSERT OR IGNORE INTO ai_news_processed (news_id) VALUES (?)',
+    ).run(newsId)
+  }
+
+  private mapAiSignal(r: Row): AiNewsSignal {
+    return {
+      id: Number(r.id), secId: String(r.sec_id), secName: String(r.sec_name),
+      newsId: String(r.news_id), newsTitle: String(r.news_title),
+      direction: String(r.direction) as AiNewsSignal['direction'],
+      confidence: Number(r.confidence), reason: String(r.reason), model: String(r.model),
+      triggeredAt: String(r.triggered_at),
+    }
   }
 
   /* ---------- alert rules ---------- */
@@ -316,7 +357,15 @@ export class DataStore {
     for (const r of rows) {
       try { stored[String(r.key)] = JSON.parse(String(r.value)) } catch { stored[String(r.key)] = String(r.value) }
     }
-    return { ...DEFAULT_SETTINGS, ...stored } as AppSettings
+    const settings = { ...DEFAULT_SETTINGS, ...stored } as AppSettings
+    // 老版本的 LLM 配置可能还写着已停用的 deepseek-chat；读一次就迁移并落库，
+    // 用户升级后无需手动改模型名。无变化时不写库，避免高频 IPC 读触发磁盘 IO。
+    const llm = normalizeLlmSettings(settings.llm)
+    if (JSON.stringify(llm) !== JSON.stringify(settings.llm)) {
+      settings.llm = llm
+      this.setSetting('llm', llm)
+    }
+    return settings
   }
 
   setSetting(key: string, value: unknown): void {

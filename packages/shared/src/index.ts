@@ -286,6 +286,88 @@ export interface ClosingReport {
   indexPct?: number | null
 }
 
+/* ---------- 新闻 AI 情绪分析（云 LLM，OpenAI 兼容接口） ---------- */
+
+/**
+ * 云 LLM 配置。用户在设置页填写，存本地 SQLite（不入库、不硬编码）。
+ * 支持任意 OpenAI 兼容服务（DeepSeek / 通义 / 智谱 / 自建），只填 Base URL + Key + 模型名。
+ */
+export interface LlmSettings {
+  /** 是否启用新闻 AI 分析（总开关） */
+  enabled: boolean
+  /** OpenAI 兼容 Base URL，如 https://api.deepseek.com/v1 */
+  baseUrl: string
+  /** API Key（明文存本机，设置页可见可改） */
+  apiKey: string
+  /** 模型名，如 deepseek-chat / qwen-plus / glm-4-flash */
+  model: string
+  /** 分析结果是否推送盘中提醒（关掉则只记录不提醒） */
+  alertEnabled: boolean
+}
+
+/** 默认 LLM 配置：关闭、无 key，用户填完才生效 */
+export const DEFAULT_LLM: LlmSettings = {
+  enabled: false,
+  baseUrl: 'https://api.deepseek.com',
+  apiKey: '',
+  model: 'deepseek-flash',
+  alertEnabled: true,
+}
+
+/**
+ * DeepSeek 已于 2026-07 停用 deepseek-chat / deepseek-reasoner，现仅支持
+ * deepseek-flash（推荐、便宜）与 deepseek-v4-pro。老配置读取时自动迁移，
+ * 避免用户升级后继续对着 HTTP 400 排查。非 DeepSeek 服务原样保留。
+ */
+const LEGACY_DEEPSEEK_MODELS: Record<string, string> = {
+  'deepseek-chat': 'deepseek-flash',
+  'deepseek-reasoner': 'deepseek-flash',
+  'deepseek-v4-flash': 'deepseek-flash',
+  'deepseek-v4-flash-vision-exp': 'deepseek-flash',
+}
+
+export function normalizeLlmSettings(llm: LlmSettings | undefined | null): LlmSettings {
+  if (!llm || typeof llm !== 'object') return { ...DEFAULT_LLM }
+  const out: LlmSettings = { ...DEFAULT_LLM, ...llm }
+  if (!out.baseUrl) return out
+  const host = out.baseUrl.toLowerCase().replace(/\/+$/, '')
+  if (!host.includes('api.deepseek.com')) return out
+  const legacy = LEGACY_DEEPSEEK_MODELS[out.model.trim().toLowerCase()]
+  if (legacy) out.model = legacy
+  // 官方 OpenAI 兼容地址为 https://api.deepseek.com；用户常误填成带 /v1
+  // 或完整的 /chat/completions，统一收敛，避免二次拼接出 404。
+  const canonical = host.replace(/\/chat\/completions$/, '').replace(/\/v1$/, '')
+  if (canonical !== host) out.baseUrl = canonical
+  return out
+}
+
+/** 单只股票的新闻 AI 研判结果（供提醒与面板展示） */
+export interface AiNewsSignal {
+  id: number
+  /** 关联标的 secId */
+  secId: string
+  secName: string
+  /** 触发这条研判的新闻 id（快讯 code） */
+  newsId: string
+  newsTitle: string
+  /** 情绪方向：利好=up / 利空=down / 中性=flat */
+  direction: 'up' | 'down' | 'flat'
+  /** 模型给的置信度 0–100 */
+  confidence: number
+  /** 模型给出的简短理由（一句中文） */
+  reason: string
+  /** 使用的模型名 */
+  model: string
+  triggeredAt: string
+}
+
+/** 测试 LLM 连通性与 key 有效性的结果 */
+export interface LlmTestResult {
+  ok: boolean
+  /** ok=true 时是模型回的一句话；失败时是错误原因 */
+  message: string
+}
+
 /* ---------- 软件更新（GitHub Releases） ---------- */
 
 /** 从 Release 里挑出来的安装包 */
@@ -379,6 +461,8 @@ export interface AppSettings {
   livePnlEnabled: boolean
   /** 指标选股的金叉死叉提醒总开关（默认开；每只股票还有独立开关） */
   screenAlertEnabled: boolean
+  /** 新闻 AI 情绪分析配置（云 LLM，默认关闭） */
+  llm: LlmSettings
   /** 默认休息时段是否已并入免打扰列表（一次性迁移标记，避免用户删光后又被塞回来） */
   restRangesSeeded?: boolean
 }
@@ -428,6 +512,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pnlChipEnabled: true,
   livePnlEnabled: true,
   screenAlertEnabled: true,
+  llm: { ...DEFAULT_LLM },
 }
 
 /* ---------- IPC channel 白名单 ---------- */
@@ -480,6 +565,8 @@ export const IPC = {
     updateInstall: 'update/install',
     updateStatus: 'update/status',
     newsFetch: 'news/fetch',
+    llmTest: 'llm/test',
+    aiNewsSignals: 'ai-news/signals',
   } as const,
   push: {
     quoteSnapshot: 'quote:snapshot',
@@ -487,6 +574,8 @@ export const IPC = {
     screenQuote: 'screen:quote',
     /** 金叉死叉信号实时推送 */
     screenSignal: 'screen:signal',
+    /** 新闻 AI 情绪研判信号实时推送 */
+    aiNewsSignal: 'ai-news:signal',
     alertTriggered: 'alert:triggered',
     systemNotice: 'system:notice',
     petState: 'pet:state',
@@ -550,6 +639,10 @@ export type IpcInvokeMap = {
   [IPC.invoke.updateStatus]: () => UpdateStatus
   /** 拉取今日新闻（force=true 强制刷新，否则 5 分钟内走缓存） */
   [IPC.invoke.newsFetch]: (force?: boolean) => NewsResult
+  /** 测试 LLM 连通性（用当前设置里的 baseUrl/key/model 发一句话） */
+  [IPC.invoke.llmTest]: () => LlmTestResult
+  /** 读取最近的 AI 新闻研判（面板展示用） */
+  [IPC.invoke.aiNewsSignals]: (limit?: number) => AiNewsSignal[]
 }
 
 /** 可用皮肤：目录名 + manifest 中显示名 */
