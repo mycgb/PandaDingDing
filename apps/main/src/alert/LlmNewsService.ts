@@ -128,9 +128,25 @@ export function friendlyHttpError(status: number, detail: string): string {
     return `模型名无效，服务端支持：${models[1].trim().replace(/\s+or\s+/gi, ' / ')}`
   }
   if (status === 401) return 'API Key 无效或已失效（HTTP 401）'
+  // 403 的来源主要有两种：Key 没权限，或地址少了 /v1 被网关/Cloudflare 直接挡掉。
+  // 原始响应常是一大段 HTML，抽 <title> 就够定位，不必把整页塞给用户。
+  if (status === 403) {
+    const title = msg.match(/<title>([^<]{1,60})<\/title>/i)?.[1]?.trim()
+    return `无权限或接口路径不对（HTTP 403${title ? '；' + title : ''}），请确认 Key 有效、接口地址是否需要带 /v1`
+  }
   if (status === 402) return '账户余额不足，请充值（HTTP 402）'
   if (status === 429) return '请求过于频繁，请稍后再试（HTTP 429）'
   return `HTTP ${status} ${msg.slice(0, 160)}`
+}
+
+/** 带 HTTP 状态码的请求错误：路径回退要按状态码判断，不能靠文案匹配 */
+export class LlmHttpError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'LlmHttpError'
+    this.status = status
+  }
 }
 
 export class LlmNewsService {
@@ -212,11 +228,30 @@ export class LlmNewsService {
 
   /** 调一次 OpenAI 兼容 chat 接口，返回 content 文本 */
   private async chat(llm: LlmSettings, userText: string, maxTokens: number): Promise<string> {
-    const doFetch = this.deps.fetch ?? fetch
     const base = llm.baseUrl.replace(/\/+$/, '')
-    // 用户可能填 Base URL，也可能直接填完整 endpoint；两种都接受，
-    // 避免拼成 /chat/completions/chat/completions 报 404。
-    const url = /\/chat\/completions$/i.test(base) ? base : base + '/chat/completions'
+    // 用户可能填 Base URL、带 /v1 的地址，也可能直接填完整 endpoint，三种都接受
+    const hasEndpoint = /\/chat\/completions$/i.test(base)
+    const root = hasEndpoint ? base.replace(/\/chat\/completions$/i, '') : base
+    const primary = hasEndpoint ? base : base + '/chat/completions'
+    // 不少中转网关只认 /v1/chat/completions，只填域名会撞 Cloudflare 403。
+    // 这里在明显是路径问题时自动补一次 /v1 重试，省得用户自己猜。
+    const fallback = /\/v1$/i.test(root) ? null : root + '/v1/chat/completions'
+    try {
+      return await this.post(primary, llm, userText, maxTokens)
+    } catch (e) {
+      const status = (e as { status?: number }).status
+      // 只在"路径不对"这类错误上重试；鉴权/限流/超时重试没有意义
+      const pathIssue = status === 403 || status === 404
+        || (e instanceof Error && e.message.includes('响应中没有 content'))
+      if (!fallback || !pathIssue) throw e
+      this.deps.log?.(`[ai-news] HTTP ${status ?? '?'} @ ${primary}，改用 /v1 路径重试`)
+      return await this.post(fallback, llm, userText, maxTokens)
+    }
+  }
+
+  /** 发一次请求；URL 与请求体分离，便于 chat() 做路径回退 */
+  private async post(url: string, llm: LlmSettings, userText: string, maxTokens: number): Promise<string> {
+    const doFetch = this.deps.fetch ?? fetch
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
     try {
@@ -238,7 +273,7 @@ export class LlmNewsService {
       })
       if (!res.ok) {
         const detail = await res.text().catch(() => '')
-        throw new Error(friendlyHttpError(res.status, detail))
+        throw new LlmHttpError(friendlyHttpError(res.status, detail), res.status)
       }
       const json = await res.json()
       const content = extractContent(json)

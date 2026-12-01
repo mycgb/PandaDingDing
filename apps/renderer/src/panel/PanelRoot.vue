@@ -47,6 +47,7 @@
         <ScreenListView v-else-if="tab === 'screen'" />
         <RulesView v-else-if="tab === 'rules'" />
         <NewsView v-else-if="tab === 'news'" />
+        <ClosingReportView v-else-if="tab === 'closingReport'" />
         <DataSourceView v-else-if="tab === 'datasource'" />
         <SettingsView v-else-if="tab === 'settings'" />
         <AboutView v-else />
@@ -61,6 +62,7 @@ import WatchlistView from './views/WatchlistView.vue'
 import ScreenListView from './views/ScreenListView.vue'
 import RulesView from './views/RulesView.vue'
 import NewsView from './views/NewsView.vue'
+import ClosingReportView from './views/ClosingReportView.vue'
 import DataSourceView from './views/DataSourceView.vue'
 import SettingsView from './views/SettingsView.vue'
 import AboutView from './views/AboutView.vue'
@@ -74,6 +76,7 @@ const tabs = [
   { key: 'screen', label: '指标选股', icon: '🔍' },
   { key: 'rules', label: '提醒规则', icon: '🔔' },
   { key: 'news', label: '今日新闻', icon: '📰' },
+  { key: 'closingReport', label: '收盘报告', icon: '📊' },
   { key: 'datasource', label: '数据源', icon: '🔌' },
   { key: 'settings', label: '设置', icon: '⚙️' },
   { key: 'about', label: '关于', icon: 'ℹ️' },

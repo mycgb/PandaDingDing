@@ -60,10 +60,6 @@
         <span>复制代码自动加自选</span>
         <input type="checkbox" v-model="s.clipboardWatch" @change="save" />
       </label>
-      <label class="row">
-        <span>收盘生成总结报告</span>
-        <input type="checkbox" v-model="s.closingReport" @change="save" />
-      </label>
     </div>
 
     <div class="card">
@@ -225,28 +221,6 @@
     </div>
 
     <div class="card">
-      <h2>收盘总结报告</h2>
-      <button class="mini" @click="loadReports">刷新</button>
-      <div v-if="reports.length === 0" class="empty">暂无收盘报告（每个交易日收盘后自动生成）</div>
-      <div v-for="r in reports" :key="r.date" class="report">
-        <div class="report-head">
-          <strong>{{ r.date }}</strong>
-          <span :class="(r.portfolioPct ?? 0) >= 0 ? 'up' : 'down'">
-            组合 {{ r.portfolioPct === null ? '--' : ((r.portfolioPct >= 0 ? '+' : '') + r.portfolioPct.toFixed(2) + '%') }}
-          </span>
-        </div>
-        <div class="report-body">{{ r.headline }}</div>
-        <div v-if="r.topGainers.length" class="report-line">
-          领涨：<span v-for="g in r.topGainers" :key="g.code" class="up">{{ g.name }} {{ g.changePct >= 0 ? '+' : '' }}{{ g.changePct }}% </span>
-        </div>
-        <div v-if="r.topLosers.length" class="report-line">
-          领跌：<span v-for="l in r.topLosers" :key="l.code" class="down">{{ l.name }} {{ l.changePct }}% </span>
-        </div>
-        <div v-if="r.alertCount" class="report-line">当日触发提醒 {{ r.alertCount }} 次</div>
-      </div>
-    </div>
-
-    <div class="card">
       <h2>提醒历史</h2>
       <button class="mini" @click="loadHistory">刷新</button>
       <table class="history">
@@ -270,12 +244,11 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../api'
 import { setTheme as applyTheme } from '../theme'
 import { DEFAULT_REST_RANGES } from '@shared/index'
-import type { AlertEvent, AppSettings, SkinInfo, ClosingReport } from '@shared/index'
+import type { AlertEvent, AppSettings, SkinInfo } from '@shared/index'
 
 const s = ref<AppSettings | null>(null)
 const skins = ref<SkinInfo[]>([])
 const history = ref<AlertEvent[]>([])
-const reports = ref<ClosingReport[]>([])
 const testingLlm = ref(false)
 const llmTestMsg = ref<{ ok: boolean; message: string } | null>(null)
 
@@ -307,7 +280,6 @@ onMounted(async () => {
   if (s.value?.theme) applyTheme(s.value.theme as 'light' | 'dark')
   try { skins.value = await api.skinsList() } catch { skins.value = [] }
   history.value = await api.alertHistory()
-  reports.value = await api.closingReports()
   window.addEventListener('focus', refreshSettings)
 })
 onBeforeUnmount(() => {
@@ -402,9 +374,6 @@ async function restoreRestRanges(): Promise<void> {
 async function loadHistory(): Promise<void> {
   history.value = await api.alertHistory()
 }
-async function loadReports(): Promise<void> {
-  reports.value = await api.closingReports()
-}
 </script>
 
 <style scoped>
@@ -468,11 +437,6 @@ h2 {
 .down { color: var(--down); }
 .empty { color: var(--text-tertiary); text-align: center; padding: 20px; font-size: 12px; }
 .hint { font-size: 11px; line-height: 1.6; color: var(--text-tertiary); margin: 6px 0 0 220px; }
-.report { border-bottom: 1px solid var(--border-soft); padding: 10px 0; font-size: 12px; }
-.report:last-child { border-bottom: none; }
-.report-head { display: flex; justify-content: space-between; margin-bottom: 5px; color: var(--text); }
-.report-body { color: var(--text-secondary); margin-bottom: 4px; }
-.report-line { color: var(--text-tertiary); margin-top: 3px; }
 .llm-input {
   flex: 1; min-width: 0; padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); font-size: 12px;

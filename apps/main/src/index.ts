@@ -354,6 +354,7 @@ function start(): void {
     aiNews: {
       testLlm: () => aiNewsSvc.testConnection(),
       listSignals: (limit) => store.listAiNewsSignals(limit),
+      listSignalsByNews: (newsIds) => store.listAiNewsSignalsByNews(newsIds),
     },
   })
   // 启动时同步一次自启设置，防止系统侧被外部改动后与设置页不一致

@@ -177,6 +177,18 @@ export class DataStore {
     return rows.map((r) => this.mapAiSignal(r))
   }
 
+  /** 按新闻 id 批量取研判（新闻列表标题后内联标注，避免前端拉全量再过滤） */
+  listAiNewsSignalsByNews(newsIds: string[]): AiNewsSignal[] {
+    const ids = [...new Set(newsIds.filter((s) => typeof s === 'string' && s.length > 0))].slice(0, 200)
+    if (!ids.length) return []
+    // IN 子句占位符按实际数量生成，参数走绑定，不拼字符串
+    const holes = ids.map(() => '?').join(',')
+    const rows = this.db.prepare(
+      `SELECT * FROM ai_news_signals WHERE news_id IN (${holes}) ORDER BY id DESC`,
+    ).all(...ids) as Row[]
+    return rows.map((r) => this.mapAiSignal(r))
+  }
+
   /** 已分析过的新闻 id 集合（增量去重，控制 token 费用） */
   analyzedNewsIds(): Set<string> {
     const rows = this.db.prepare('SELECT news_id FROM ai_news_processed').all() as Row[]
@@ -342,6 +354,23 @@ export class DataStore {
     const rows = this.db.prepare(
       'SELECT payload FROM closing_reports ORDER BY trade_date DESC LIMIT ?',
     ).all(limit) as Row[]
+    return this.parseClosingReports(rows)
+  }
+
+  /** 按交易日范围回看；空字符串表示不限制该端，默认最多 1000 份防止一次性拉爆内存 */
+  listClosingReportsRange(startDate: string, endDate: string, limit = 1000): ClosingReport[] {
+    const where: string[] = []
+    const args: string[] = []
+    if (startDate) { where.push('trade_date >= ?'); args.push(startDate) }
+    if (endDate) { where.push('trade_date <= ?'); args.push(endDate) }
+    const sql = 'SELECT payload FROM closing_reports'
+      + (where.length ? ` WHERE ${where.join(' AND ')}` : '')
+      + ' ORDER BY trade_date DESC LIMIT ?'
+    const rows = this.db.prepare(sql).all(...args, limit) as Row[]
+    return this.parseClosingReports(rows)
+  }
+
+  private parseClosingReports(rows: Row[]): ClosingReport[] {
     const out: ClosingReport[] = []
     for (const r of rows) {
       try { out.push(JSON.parse(String(r.payload)) as ClosingReport) } catch { /* 跳过损坏数据 */ }

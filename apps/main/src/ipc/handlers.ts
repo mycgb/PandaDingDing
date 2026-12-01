@@ -46,6 +46,7 @@ export interface IpcDeps {
   aiNews?: {
     testLlm(): Promise<import('../../../../packages/shared/src/index.ts').LlmTestResult>
     listSignals(limit?: number): import('../../../../packages/shared/src/index.ts').AiNewsSignal[]
+    listSignalsByNews(newsIds: string[]): import('../../../../packages/shared/src/index.ts').AiNewsSignal[]
   }
 }
 
@@ -222,8 +223,10 @@ export function registerIpc(deps: IpcDeps): void {
     latencyMs: dsm.latencyMs, primaryName: dsm.primaryName, standbyName: dsm.standbyName,
     failoverCount: dsm.failoverTimes,
   }))
-  // 收盘报告回看
+  // 收盘报告回看（默认最近 30 份；范围查询用于回看 30 天以前的历史）
   on(IPC.invoke.closingReports, (_e, limit?: number) => store.listClosingReports(limit))
+  on(IPC.invoke.closingReportsRange, (_e, startDate: string, endDate: string) =>
+    store.listClosingReportsRange(startDate, endDate))
   // 剪贴板代码识别：先本地正则解析，再从内置清单/网络搜索补名称
   on(IPC.invoke.clipboardCheck, async (_e, text: string) => {
     const parsed = parseClipboardCode(text)
@@ -265,5 +268,14 @@ export function registerIpc(deps: IpcDeps): void {
   on(IPC.invoke.aiNewsSignals, (_e, limit?: unknown) => {
     const n = typeof limit === 'number' && Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.trunc(limit))) : 100
     return deps.aiNews?.listSignals(n) ?? []
+  })
+  // 按新闻 id 批量取研判：新闻列表按条内联标注利好/利空，避免拉全量再前端过滤
+  on(IPC.invoke.aiNewsSignalsByNews, (_e, newsIds?: unknown) => {
+    if (!Array.isArray(newsIds)) return []
+    const ids = newsIds
+      .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      .slice(0, 200)
+    if (!ids.length) return []
+    return deps.aiNews?.listSignalsByNews(ids) ?? []
   })
 }

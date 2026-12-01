@@ -556,6 +556,7 @@ export const IPC = {
     skinsList: 'skins/list',
     dataSourceStatus: 'data-source/status',
     closingReports: 'closing/reports',
+    closingReportsRange: 'closing/reports-range',
     clipboardCheck: 'clipboard/check',
     openExternal: 'shell/openExternal',
     indexLatest: 'index/latest',
@@ -567,6 +568,8 @@ export const IPC = {
     newsFetch: 'news/fetch',
     llmTest: 'llm/test',
     aiNewsSignals: 'ai-news/signals',
+    /** 按新闻 id 批量取研判（新闻列表标题后内联标注用） */
+    aiNewsSignalsByNews: 'ai-news/signals-by-news',
   } as const,
   push: {
     quoteSnapshot: 'quote:snapshot',
@@ -624,6 +627,8 @@ export type IpcInvokeMap = {
   [IPC.invoke.skinsList]: () => SkinInfo[]
   [IPC.invoke.dataSourceStatus]: () => DataSourceStatus
   [IPC.invoke.closingReports]: (limit?: number) => ClosingReport[]
+  /** 按交易日范围回看收盘报告；空字符串表示不限制该端 */
+  [IPC.invoke.closingReportsRange]: (startDate: string, endDate: string) => ClosingReport[]
   [IPC.invoke.clipboardCheck]: (text: string) => SuggestItem | null
   [IPC.invoke.openExternal]: (url: string) => void
   [IPC.invoke.indexLatest]: () => QuoteSnapshot[]
@@ -643,6 +648,8 @@ export type IpcInvokeMap = {
   [IPC.invoke.llmTest]: () => LlmTestResult
   /** 读取最近的 AI 新闻研判（面板展示用） */
   [IPC.invoke.aiNewsSignals]: (limit?: number) => AiNewsSignal[]
+  /** 按新闻 id 批量读取研判（一次最多 200 个 id，返回该批新闻下的全部研判） */
+  [IPC.invoke.aiNewsSignalsByNews]: (newsIds: string[]) => AiNewsSignal[]
 }
 
 /** 可用皮肤：目录名 + manifest 中显示名 */

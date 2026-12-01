@@ -50,6 +50,7 @@ const api = {
   skinsList: invoke('skinsList'),
   dataSourceStatus: invoke('dataSourceStatus'),
   closingReports: invoke('closingReports'),
+  closingReportsRange: invoke('closingReportsRange'),
   clipboardCheck: invoke('clipboardCheck'),
   openExternal: invoke('openExternal'),
   appVersion: invoke('appVersion'),
@@ -61,6 +62,7 @@ const api = {
   // 新闻 AI 情绪分析（云 LLM）
   llmTest: invoke('llmTest'),
   aiNewsSignals: invoke('aiNewsSignals'),
+  aiNewsSignalsByNews: invoke('aiNewsSignalsByNews'),
   // push 订阅
   on: (channel: string, cb: (...args: unknown[]) => void) => {
     const valid = Object.values(IPC.push as Record<string, string>)
