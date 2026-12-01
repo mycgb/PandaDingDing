@@ -5,7 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_SETTINGS, type AlertRule, type AppSettings, type AlertEvent, type WatchItem, type MarketType,
-  type ClosingReport, type TimeAlert,
+  type ClosingReport, type TimeAlert, type ScreenItem, type CrossSignal, type ScreenSignal,
 } from '../../../../packages/shared/src/index.ts'
 
 type Row = Record<string, unknown>
@@ -15,6 +15,7 @@ const MIGRATIONS: { version: number; file: string }[] = [
   { version: 2, file: '002_closing_reports.sql' },
   { version: 3, file: '003_time_alerts.sql' },
   { version: 4, file: '004_position.sql' },
+  { version: 5, file: '005_screen_watchlist.sql' },
 ]
 
 export class DataStore {
@@ -78,6 +79,84 @@ export class DataStore {
   setPosition(secId: string, shares: number, costPrice: number): void {
     this.db.prepare('UPDATE watchlist SET shares = ?, cost_price = ? WHERE sec_id = ?')
       .run(Math.max(0, shares), Math.max(0, costPrice), secId)
+  }
+
+  /* ---------- screen watchlist（指标选股，与自选完全独立） ---------- */
+
+  listScreenWatchlist(): ScreenItem[] {
+    const rows = this.db.prepare('SELECT * FROM screen_watchlist ORDER BY sort_order ASC').all() as Row[]
+    return rows.map((r) => ({
+      secId: String(r.sec_id), code: String(r.code), name: String(r.name),
+      market: Number(r.market_type) as MarketType,
+      sortOrder: Number(r.sort_order), createdAt: String(r.created_at),
+      alertsEnabled: !!r.alerts_enabled,
+    }))
+  }
+
+  addScreenWatchlist(secId: string, name: string, market: MarketType): ScreenItem {
+    if (this.db.prepare('SELECT sec_id FROM screen_watchlist WHERE sec_id = ?').get(secId)) {
+      throw new Error('DUPLICATE')
+    }
+    const max = this.db.prepare('SELECT COALESCE(MAX(sort_order),0) AS m FROM screen_watchlist').get() as Row
+    this.db.prepare(
+      'INSERT INTO screen_watchlist (sec_id, code, name, market_type, sort_order) VALUES (?,?,?,?,?)',
+    ).run(secId, secId.split('.')[1], name, market, Number(max.m) + 1)
+    return this.listScreenWatchlist().find((w) => w.secId === secId)!
+  }
+
+  removeScreenWatchlist(secId: string): void {
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM screen_watchlist WHERE sec_id = ?').run(secId)
+      this.db.prepare('DELETE FROM screen_signals WHERE sec_id = ?').run(secId)
+    })
+    tx()
+  }
+
+  /** 单只股票的提醒开关（false 时仍看行情，但不参与金叉死叉判定） */
+  setScreenAlerts(secId: string, enabled: boolean): void {
+    const r = this.db.prepare('UPDATE screen_watchlist SET alerts_enabled = ? WHERE sec_id = ?')
+      .run(enabled ? 1 : 0, secId)
+    if (r.changes === 0) throw new Error('NOT_FOUND')
+  }
+
+  insertScreenSignal(s: Omit<ScreenSignal, 'id'>): ScreenSignal {
+    const r = this.db.prepare(`
+      INSERT INTO screen_signals (sec_id, sec_name, signal, bar_time, price)
+      VALUES (?,?,?,?,?)
+    `).run(s.secId, s.secName, s.signal, s.barTime, s.price)
+    return { ...s, id: Number(r.lastInsertRowid) }
+  }
+
+  /** 最近的金叉死叉信号（面板展示用，默认 100 条） */
+  listScreenSignals(limit = 100): ScreenSignal[] {
+    const n = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.trunc(limit))) : 100
+    const rows = this.db.prepare(
+      'SELECT * FROM screen_signals ORDER BY id DESC LIMIT ?',
+    ).all(n) as Row[]
+    return rows.map((r) => ({
+      id: Number(r.id), secId: String(r.sec_id), secName: String(r.sec_name),
+      signal: String(r.signal) as CrossSignal, barTime: String(r.bar_time),
+      price: r.price === null || r.price === undefined ? null : Number(r.price),
+      triggeredAt: String(r.triggered_at),
+    }))
+  }
+
+  /** 每只股票最近一次信号（面板列表的「最近信号」列，一次查询避免 N+1） */
+  latestScreenSignalBySec(): Map<string, ScreenSignal> {
+    const rows = this.db.prepare(`
+      SELECT * FROM screen_signals
+      WHERE id IN (SELECT MAX(id) FROM screen_signals GROUP BY sec_id)
+    `).all() as Row[]
+    const map = new Map<string, ScreenSignal>()
+    for (const r of rows) {
+      map.set(String(r.sec_id), {
+        id: Number(r.id), secId: String(r.sec_id), secName: String(r.sec_name),
+        signal: String(r.signal) as CrossSignal, barTime: String(r.bar_time),
+        price: r.price === null || r.price === undefined ? null : Number(r.price),
+        triggeredAt: String(r.triggered_at),
+      })
+    }
+    return map
   }
 
   /* ---------- alert rules ---------- */

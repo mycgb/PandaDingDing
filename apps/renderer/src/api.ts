@@ -1,5 +1,5 @@
 /** 渲染层访问主进程 API 的类型安全封装 */
-import type { IpcInvokeMap, AlertEvent, PetState, QuoteSnapshot, SystemNotice, AppSettings, UpdateProgress, SoundKind } from '@shared/index'
+import type { IpcInvokeMap, AlertEvent, PetState, QuoteSnapshot, SystemNotice, AppSettings, UpdateProgress, SoundKind, ScreenSignal } from '@shared/index'
 import { IPC } from '@shared/index'
 
 declare global {
@@ -21,6 +21,14 @@ export function onQuote(cb: (snaps: QuoteSnapshot[]) => void): () => void {
 }
 export function onIndexQuotes(cb: (snaps: QuoteSnapshot[]) => void): () => void {
   return api.on(IPC.push.indexQuotes, (s) => cb(s as QuoteSnapshot[]))
+}
+/** 指标选股列表的行情（与自选分开推送） */
+export function onScreenQuote(cb: (snaps: QuoteSnapshot[]) => void): () => void {
+  return api.on(IPC.push.screenQuote, (s) => cb(s as QuoteSnapshot[]))
+}
+/** 金叉死叉信号（桌宠气泡与面板状态同步） */
+export function onScreenSignal(cb: (e: ScreenSignal) => void): () => void {
+  return api.on(IPC.push.screenSignal, (e) => cb(e as ScreenSignal))
 }
 export function onAlert(cb: (e: AlertEvent) => void): () => void {
   return api.on(IPC.push.alertTriggered, (e) => cb(e as AlertEvent))

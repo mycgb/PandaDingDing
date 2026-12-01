@@ -3,6 +3,7 @@ import { IPC } from '../../../../packages/shared/src/index.ts'
 import type { DataStore } from '../store/DataStore.ts'
 import type { DataSourceManager } from '../data-source/DataSourceManager.ts'
 import type { QuoteScheduler } from '../scheduler/QuoteScheduler.ts'
+import type { ScreenSignalService } from '../alert/ScreenSignalService.ts'
 import { suggest, parseClipboardCode, BUILTIN_ETF } from '../search/suggest.ts'
 
 export interface IpcDeps {
@@ -21,6 +22,8 @@ export interface IpcDeps {
   toggleMaximizePanel(): void
   isPanelMaximized(): boolean
   kline: import('../kline/KlineService.ts').KlineService
+  /** 指标选股的金叉死叉检测服务（读当前多空状态） */
+  screen: ScreenSignalService
   listSkins(): import('../../../../packages/shared/src/index.ts').SkinInfo[]
   setPetVisible(visible: boolean): void
   refreshTray?(): void
@@ -81,6 +84,26 @@ export function registerIpc(deps: IpcDeps): void {
     const sh = z.number().finite().min(0).max(1e9).parse(shares)
     const cp = z.number().finite().min(0).max(1e7).parse(costPrice)
     store.setPosition(secId, sh, cp)
+  })
+  /* ---------- 指标选股（与自选完全独立的第二列表） ---------- */
+  on(IPC.invoke.screenList, () => store.listScreenWatchlist())
+  on(IPC.invoke.screenAdd, (_e, secId: string, name: string, market: number) => {
+    secIdSchema.parse(secId)
+    const m = z.number().int().refine((v) => [0, 1, 105, 106, 107, 116, 150].includes(v)).parse(market)
+    return store.addScreenWatchlist(secId, name, m as import('../../../../packages/shared/src/index.ts').MarketType)
+  })
+  on(IPC.invoke.screenRemove, (_e, secId: string) => {
+    secIdSchema.parse(secId)
+    store.removeScreenWatchlist(secId)
+  })
+  on(IPC.invoke.screenSetAlerts, (_e, secId: string, enabled: unknown) => {
+    secIdSchema.parse(secId)
+    store.setScreenAlerts(secId, z.boolean().parse(enabled))
+  })
+  on(IPC.invoke.screenStates, () => deps.screen.getStates())
+  on(IPC.invoke.screenSignals, (_e, limit?: unknown) => {
+    const n = limit === undefined ? 100 : z.number().int().min(1).max(500).parse(limit)
+    return store.listScreenSignals(n)
   })
   on(IPC.invoke.searchSuggest, (_e, kw: string) => {
     z.string().min(1).max(40).parse(kw)

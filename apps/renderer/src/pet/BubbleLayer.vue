@@ -3,8 +3,8 @@
     <div v-for="b in bubbles" :key="b.id" class="bubble" :class="[b.kind, b.tone]"
          :style="{
            ...(b.kind === 'tick' ? { backgroundColor: bubbleColor } : {}),
-           fontSize: `${fontSize}px`,
-           padding: `${Math.max(3, Math.round(fontSize * 0.3))}px ${Math.max(7, Math.round(fontSize * 0.65))}px`
+           fontSize: `${fontSize ?? 11}px`,
+           padding: `${Math.max(3, Math.round((fontSize ?? 11) * 0.3))}px ${Math.max(7, Math.round((fontSize ?? 11) * 0.65))}px`
          }"
          @click="$emit('dismiss', b.id)">
       <span class="bubble-text">{{ b.text }}</span>
@@ -14,7 +14,7 @@
 
 <script setup lang="ts">
 defineProps<{
-  bubbles: { id: number; kind: 'tick' | 'alert' | 'system'; text: string; tone?: 'up' | 'down' | 'neutral' }[]
+  bubbles: { id: number; kind: 'tick' | 'alert' | 'system' | 'fun'; text: string; tone?: 'up' | 'down' | 'neutral' }[]
   bubbleColor?: string
   fontSize?: number
 }>()
@@ -58,6 +58,7 @@ defineEmits<{ (e: 'dismiss', id: number): void }>()
 .bubble.tick.up { color: #ff7b7b; }
 .bubble.tick.down { color: #6fd96f; }
 .bubble.system { background: rgba(40, 60, 100, 0.9); }
+.bubble.fun { background: rgba(120, 70, 150, 0.92); font-weight: 700; }
 @keyframes pop-in {
   from { opacity: 0; transform: translateY(6px) scale(0.92); }
   to { opacity: 1; transform: none; }

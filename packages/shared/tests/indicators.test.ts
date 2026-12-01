@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ema, calcMACD, calcKDJ } from '../../../apps/renderer/src/panel/chart/indicators.ts'
+import { ema, calcMACD, calcKDJ } from '../src/indicators.ts'
 
 // EMA 基本行为
 const e = ema([1, 2, 3, 4, 5], 3)

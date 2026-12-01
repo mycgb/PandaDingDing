@@ -2,7 +2,7 @@
   <div ref="stageHost" class="pet-stage">
     <!-- PixiJS 画布挂载点 -->
     <!-- 中心互动区：no-drag + 渲染层手写拖拽，支持"按住熊猫拖动"和双击打开面板 -->
-    <div class="hit-area" @pointerdown="onDragStart" @dblclick="onDblClick" title="拖动移动 · 双击打开面板"></div>
+    <div class="hit-area" @pointerdown="onDragStart" @dblclick="onDblClick" title="拖动移动 · 单击互动 · 双击打开面板"></div>
   </div>
 </template>
 
@@ -14,7 +14,11 @@ import { breathCurve } from '@shared/index'
 import { api } from '../api'
 
 const props = defineProps<{ state: PetState; skin: string }>()
-const emit = defineEmits<{ (e: 'open-panel'): void }>()
+/** 单击熊猫身体某部位触发彩蛋；zone 为 head/belly/feet */
+const emit = defineEmits<{
+  (e: 'open-panel'): void
+  (e: 'interact', zone: 'head' | 'belly' | 'feet'): void
+}>()
 
 /**
  * 皮肤 manifest 约定（兼容两代格式）：
@@ -468,6 +472,8 @@ onBeforeUnmount(() => {
   stopFrameTimer()
   stopTransformTimer()
   if (fadeTimer !== null) { clearInterval(fadeTimer); fadeTimer = null }
+  if (clickTimer !== null) { clearTimeout(clickTimer); clickTimer = null }
+  if (restoreTimer !== null) { clearTimeout(restoreTimer); restoreTimer = null }
   app?.destroy(true)
 })
 
@@ -489,11 +495,35 @@ defineExpose({ setAction: (a: string) => playAction(a) })
  */
 let draggingHit = false
 let moved = false
+/** 彩蛋：点击在命中区内的相对 Y（0 顶 1 底），松开时据此判定部位 */
+let pressZone: 'head' | 'belly' | 'feet' = 'belly'
+let clickTimer: ReturnType<typeof setTimeout> | null = null
+let restoreTimer: ReturnType<typeof setTimeout> | null = null
+/** 单击延迟：短于系统双击阈值，第二次 pointerdown 会取消它，避免"单击彩蛋 + 双击面板"同时触发 */
+const CLICK_DELAY_MS = 280
+/** 彩蛋动作播放时长估计，到点恢复原本动作（避免打断 cheer/cry 等常驻情绪） */
+const INTERACT_RESTORE_MS = 1400
+
+function zoneFromEvent(e: PointerEvent): 'head' | 'belly' | 'feet' {
+  const host = e.currentTarget as HTMLElement | null
+  if (!host) return 'belly'
+  const rect = host.getBoundingClientRect()
+  const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5
+  if (ratio < 0.34) return 'head'
+  if (ratio < 0.68) return 'belly'
+  return 'feet'
+}
+
+function clearClickTimer(): void {
+  if (clickTimer !== null) { clearTimeout(clickTimer); clickTimer = null }
+}
 
 function onDragStart(e: PointerEvent): void {
   if (e.button !== 0) return
+  clearClickTimer()   // 双击的第二下：取消第一下挂起的单击彩蛋
   draggingHit = true
   moved = false
+  pressZone = zoneFromEvent(e)
   // 用 movementX/Y：相对位移，不受 screenX 坐标系与捕获影响
   window.addEventListener('pointermove', onDragMove)
   window.addEventListener('pointerup', onDragEnd)
@@ -517,9 +547,31 @@ function onDragEnd(_e: Event): void {
   window.removeEventListener('pointermove', onDragMove)
   window.removeEventListener('pointerup', onDragEnd)
   window.removeEventListener('pointercancel', onDragEnd)
+  if (moved) { moved = false; return }   // 拖动过：不当作单击
+  // 睡眠 / 离线时不互动，保持安静
+  const a = props.state.action
+  if (a === 'sleepy' || a === 'sleep' || a === 'offline') return
+  clearClickTimer()
+  clickTimer = setTimeout(() => { clickTimer = null; triggerInteract(pressZone) }, CLICK_DELAY_MS)
+}
+
+/** 触发部位彩蛋：切动作 + 通知父层弹气泡/音效，并在到点后恢复原本动作 */
+function triggerInteract(zone: 'head' | 'belly' | 'feet'): void {
+  const base = props.state.action
+  const action = zone === 'head' ? 'idle-smile' : zone === 'belly' ? 'idle-frown' : 'sad'
+  playAction(action)
+  emit('interact', zone)
+  diag({ interact: zone, interactAction: action })
+  if (restoreTimer !== null) clearTimeout(restoreTimer)
+  restoreTimer = setTimeout(() => {
+    restoreTimer = null
+    // 期间状态没变才恢复；变了就让新状态接管
+    if (props.state.action === base && currentAction === action) playAction(base)
+  }, INTERACT_RESTORE_MS)
 }
 
 function onDblClick(): void {
+  clearClickTimer()
   if (moved) { moved = false; return }   // 拖拽收尾产生的 dblclick，忽略
   emit('open-panel')
 }
@@ -540,11 +592,12 @@ function onDblClick(): void {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
-/* 中心双击命中区：no-drag 才能收到 dblclick；透明且盖在熊猫主体上 */
+/* 全身互动命中区：no-drag 才能收到 pointer/dblclick；透明且盖在熊猫主体上。
+   覆盖全身（含头/肚/脚）以支撑三档部位彩蛋，比例判定见 zoneFromEvent。 */
 .hit-area {
   position: absolute;
-  left: 15%; top: 30%;
-  width: 70%; height: 55%;
+  left: 12%; top: 18%;
+  width: 76%; height: 78%;
   background: transparent;
   -webkit-app-region: no-drag;
   app-region: no-drag;

@@ -44,6 +44,7 @@
 
       <main class="main">
         <WatchlistView v-if="tab === 'watchlist'" />
+        <ScreenListView v-else-if="tab === 'screen'" />
         <RulesView v-else-if="tab === 'rules'" />
         <NewsView v-else-if="tab === 'news'" />
         <DataSourceView v-else-if="tab === 'datasource'" />
@@ -57,6 +58,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import WatchlistView from './views/WatchlistView.vue'
+import ScreenListView from './views/ScreenListView.vue'
 import RulesView from './views/RulesView.vue'
 import NewsView from './views/NewsView.vue'
 import DataSourceView from './views/DataSourceView.vue'
@@ -69,6 +71,7 @@ import type { DataSourceStatus } from '@shared/index'
 
 const tabs = [
   { key: 'watchlist', label: '自选列表', icon: '📈' },
+  { key: 'screen', label: '指标选股', icon: '🔍' },
   { key: 'rules', label: '提醒规则', icon: '🔔' },
   { key: 'news', label: '今日新闻', icon: '📰' },
   { key: 'datasource', label: '数据源', icon: '🔌' },

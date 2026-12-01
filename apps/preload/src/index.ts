@@ -11,6 +11,13 @@ const api = {
   watchlistRemove: invoke('watchlistRemove'),
   watchlistReorder: invoke('watchlistReorder'),
   watchlistSetPosition: invoke('watchlistSetPosition'),
+  // screen watchlist（指标选股，与自选独立）
+  screenList: invoke('screenList'),
+  screenAdd: invoke('screenAdd'),
+  screenRemove: invoke('screenRemove'),
+  screenSetAlerts: invoke('screenSetAlerts'),
+  screenStates: invoke('screenStates'),
+  screenSignals: invoke('screenSignals'),
   // search
   searchSuggest: invoke('searchSuggest'),
   // rules

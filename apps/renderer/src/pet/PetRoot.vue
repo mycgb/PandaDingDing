@@ -1,6 +1,6 @@
 <template>
   <div class="pet-root" :class="{ 'has-pnl': !!pnlChip }">
-    <PetStage ref="stage" :state="state" :skin="skin" @open-panel="onOpenPanel" />
+    <PetStage ref="stage" :state="state" :skin="skin" @open-panel="onOpenPanel" @interact="onInteract" />
     <!-- 底部新闻跑马灯：滚动展示最新快讯，可在设置里关掉 -->
     <NewsTicker v-if="newsTickerEnabled" />
     <!-- 收盘后：头顶挂一个「今日收益」小胶囊（红涨绿跌，睡觉时也保留） -->
@@ -15,8 +15,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PetStage from './PetStage.vue'
 import NewsTicker from './NewsTicker.vue'
 import BubbleLayer from './BubbleLayer.vue'
-import { api, onPetState, onAlert, onNotice, onQuote, onSettingsChanged, onSoundPlay } from '../api'
-import type { AlertEvent, PetState, QuoteSnapshot, SystemNotice, AppSettings, SoundKind } from '@shared/index'
+import { api, onPetState, onAlert, onNotice, onQuote, onSettingsChanged, onSoundPlay, onScreenSignal } from '../api'
+import {
+  crossDirection, crossLabel,
+  type AlertEvent, type PetState, type QuoteSnapshot, type SystemNotice,
+  type AppSettings, type SoundKind, type ScreenSignal,
+} from '@shared/index'
 
 const stage = ref<InstanceType<typeof PetStage>>()
 const state = ref<PetState>({ action: 'idle' })
@@ -34,9 +38,21 @@ const sleeping = computed(() => state.value.action === 'sleepy')
 
 interface Bubble {
   id: number
-  kind: 'tick' | 'alert' | 'system'
+  kind: 'tick' | 'alert' | 'system' | 'fun'
   text: string
   tone?: 'up' | 'down' | 'neutral'
+}
+
+/** 单击熊猫部位的彩蛋：文案 + 复用已有提示音（up/time/down） */
+const INTERACTIONS: Record<'head' | 'belly' | 'feet', { text: string; sound: SoundKind }> = {
+  head: { text: '摸摸头，好开心～', sound: 'up' },
+  belly: { text: '别戳我啦，痒！', sound: 'time' },
+  feet: { text: '踩疼了！', sound: 'down' },
+}
+function onInteract(zone: 'head' | 'belly' | 'feet'): void {
+  const cfg = INTERACTIONS[zone]
+  pushBubble({ kind: 'fun', text: cfg.text }, 1800)
+  playSound(cfg.sound)
 }
 
 let bubbleSeq = 1
@@ -72,6 +88,14 @@ onMounted(async () => {
   })
   onAlert((e: AlertEvent) => {
     pushBubble({ kind: 'alert', text: `⚠ ${e.secName} ${e.value >= 0 ? '+' : ''}${e.value.toFixed(2)}%`, tone: e.direction === 'up' ? 'up' : 'down' }, 8000)
+  })
+  // 指标选股的金叉死叉：文案里带指标名，避免和普通阈值提醒混淆；音效由主进程统一推送
+  onScreenSignal((e: ScreenSignal) => {
+    pushBubble({
+      kind: 'alert',
+      text: `⚠ ${e.secName} ${crossLabel(e.signal)}（5分钟）`,
+      tone: crossDirection(e.signal) === 'up' ? 'up' : 'down',
+    }, 8000)
   })
   onNotice((n: SystemNotice) => {
     // 定时时点提醒要能"叫醒"人：level=alert 时按提醒样式展示，睡觉期间也不拦
@@ -197,7 +221,7 @@ function fmtPct(p: number | null): string {
 }
 
 function pushBubble(b: Omit<Bubble, 'id'>, ttlMs: number): void {
-  // 睡觉期间不弹行情/系统气泡；提醒类仍入队，醒来（提醒会立刻把状态切成 panic-*）即可见
+  // 睡觉期间不弹行情/系统/彩蛋气泡；提醒类仍入队，醒来（提醒会立刻把状态切成 panic-*）即可见
   if (sleeping.value && b.kind !== 'alert') return
   const bubble = { ...b, id: bubbleSeq++ }
   bubbles.value.push(bubble)

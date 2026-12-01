@@ -8,6 +8,7 @@ import { bindFetch as bindTX } from './data-source/TencentAdapter.ts'
 import { bindFetch as bindFund } from './data-source/FundAdapter.ts'
 import { QuoteScheduler } from './scheduler/QuoteScheduler.ts'
 import { AlertEngine, isDndNow } from './alert/AlertEngine.ts'
+import { ScreenSignalService } from './alert/ScreenSignalService.ts'
 import { SpeedTracker, limitStateOf } from './alert/intraday.ts'
 import { enrichDerived } from './alert/derivedMetrics.ts'
 import { portfolioPct, resolvePetState, baseMoodState, type MoodThresholds } from './pet/petState.ts'
@@ -19,7 +20,7 @@ import { setPetWindow } from './windows/petWindowAccess.ts'
 import { KlineService, bindFetch as bindKline } from './kline/KlineService.ts'
 import { UpdateService } from './update/UpdateService.ts'
 import { NewsService } from './news/NewsService.ts'
-import { IPC, phaseOf, isTradingDay, MARKET_INDICES, calcPosition, dsSourceLabel, DEFAULT_SETTINGS, DEFAULT_REST_RANGES, type AppSettings, type QuoteSnapshot, type WatchItem, type PetState, type ClosingReport, type TimeAlert, type SoundKind } from '../../../packages/shared/src/index.ts'
+import { IPC, phaseOf, isTradingDay, MARKET_INDICES, calcPosition, dsSourceLabel, DEFAULT_SETTINGS, DEFAULT_REST_RANGES, crossDirection, type AppSettings, type QuoteSnapshot, type WatchItem, type PetState, type ClosingReport, type TimeAlert, type SoundKind, type ScreenSignal } from '../../../packages/shared/src/index.ts'
 import { pathToFileURL } from 'node:url'
 
 const IS_DEV = !!process.env.PETTICKER_DEV
@@ -58,8 +59,12 @@ let store: DataStore
 let dsm: DataSourceManager
 let scheduler: QuoteScheduler
 let alertEngine: AlertEngine
-/** K线服务单例：IPC 查询与提醒派生指标共用同一份 10 分钟缓存 */
+/** K线服务单例：IPC 查询与提醒派生指标共用同一份缓存 */
 let klineSvc: KlineService
+/** 指标选股的金叉死叉检测服务（独立于普通阈值提醒规则） */
+let screenSignalSvc: ScreenSignalService
+/** 指标选股列表的实时行情（与自选中转区隔离，避免污染组合盈亏/常显气泡） */
+let latestScreenSnapshots: QuoteSnapshot[] = []
 /** 盘中价格缓冲：算 3 分钟涨速（异动雷达），不额外请求接口 */
 const speedTracker = new SpeedTracker()
 let settings: AppSettings
@@ -241,6 +246,7 @@ function start(): void {
     broadcast(IPC.push.systemNotice, n)
   })
   klineSvc = new KlineService()
+  screenSignalSvc = new ScreenSignalService({ store, kline: klineSvc, log })
 
   alertEngine = new AlertEngine({
     getRules: () => store.listRules(),
@@ -275,6 +281,7 @@ function start(): void {
     store, dsm, scheduler,
     getSnapshots: () => latestSnapshots,
     getIndexSnapshots: () => latestIndexQuotes,
+    screen: screenSignalSvc,
     onSettingChanged: (s) => {
       const prevSkin = settings.skin
       const prevBossEnabled = settings.bossKeyEnabled
@@ -1062,19 +1069,43 @@ function localDateStr(d: Date = new Date()): string {
 
 async function pollOnce(): Promise<void> {
   const wl = store.listWatchlist()
+  const screenItems = store.listScreenWatchlist()
   const withIndex = settings.indexBarEnabled
-  if (wl.length === 0 && !withIndex) { latestSnapshots = []; return }
-  // 指数与自选合并到同一次批量请求（东财一次可带 50 个 secid），不增加请求数
-  const targets = [
-    ...wl.map((w) => ({ market: w.market, code: w.code })),
-    ...(withIndex ? INDEX_ITEMS.map((i) => ({ market: i.market, code: i.code })) : []),
-  ]
+  if (wl.length === 0 && screenItems.length === 0 && !withIndex) {
+    latestSnapshots = []
+    latestScreenSnapshots = []
+    return
+  }
+  // 自选、指标选股、指数合并到同一次批量请求（东财一次最多 50 个 secid）；
+  // 同一只票同时在两个列表时只请求一次。
+  const seen = new Set<string>()
+  const targets: Parameters<typeof dsm.fetchAll>[0] = []
+  for (const w of [...wl, ...screenItems]) {
+    if (seen.has(w.secId)) continue
+    seen.add(w.secId)
+    targets.push({ market: w.market, code: w.code })
+  }
+  if (withIndex) {
+    for (const i of INDEX_ITEMS) {
+      if (seen.has(i.secId)) continue
+      seen.add(i.secId)
+      targets.push({ market: i.market, code: i.code })
+    }
+  }
   const snaps = await dsm.fetchAll(targets)
   if (snaps.length === 0) return
   const indexIds = new Set(INDEX_ITEMS.map((i) => i.secId))
+  const watchIds = new Set(wl.map((w) => w.secId))
+  const screenIds = new Set(screenItems.map((s) => s.secId))
   const indexSnaps = snaps.filter((s) => indexIds.has(s.secId))
-  latestSnapshots = snaps.filter((s) => !indexIds.has(s.secId))
+  const nonIndex = snaps.filter((s) => !indexIds.has(s.secId))
+  // 两个列表行情各走各的通道：
+  // - 同时在自选和指标选股的票归自选通道，两页都能看到，但不重复推送
+  // - 仅指标选股的票不进组合盈亏、常显气泡和普通阈值规则，避免功能互相污染
+  latestSnapshots = nonIndex.filter((s) => watchIds.has(s.secId))
+  latestScreenSnapshots = nonIndex.filter((s) => screenIds.has(s.secId) && !watchIds.has(s.secId))
   broadcast(IPC.push.quoteSnapshot, latestSnapshots)
+  broadcast(IPC.push.screenQuote, latestScreenSnapshots)
   if (withIndex && indexSnaps.length > 0) {
     latestIndexQuotes = indexSnaps
     broadcast(IPC.push.indexQuotes, indexSnaps)
@@ -1102,6 +1133,22 @@ async function pollOnce(): Promise<void> {
     return
   }
   alertEngine.feed(latestSnapshots)
+  // 指标选股金叉死叉：只在连续竞价时段检测，且总开关开启。
+  // 首次运行只建立基线；同一根已收盘 K 线只触发一次（见 ScreenSignalService）。
+  if (settings.screenAlertEnabled && screenItems.length > 0 && phaseOf(new Date()) === 'continuous') {
+    const fired = await screenSignalSvc.check(new Date())
+    if (fired.length > 0) {
+      for (const e of fired) broadcast(IPC.push.screenSignal, e)
+      // 一轮多只同时触发时只播一次音效、桌宠表现一次，避免轰炸
+      const first = fired[0]
+      alertHoldUntil = Date.now() + 8000
+      lastAlertDirection = crossDirection(first.signal)
+      lastAlertKind = lastAlertDirection
+      playSound(lastAlertKind)
+      pushPetState()
+      setTimeout(pushPetState, 8000).unref?.()
+    }
+  }
   pushPetState()
 }
 

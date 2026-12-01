@@ -4,6 +4,7 @@ export * from './market-calendar.ts'
 export * from './breath.ts'
 export * from './ds-state.ts'
 export * from './position.ts'
+export * from './indicators.ts'
 
 /** 市场号，与东方财富 MktNum / secid 前缀一致 */
 export type MarketType =
@@ -78,6 +79,61 @@ export interface WatchItem {
   shares: number
   /** 持仓成本价（0 = 未填成本，累计盈亏不计算） */
   costPrice: number
+}
+
+/* ---------- 指标选股（与自选完全独立的第二列表） ---------- */
+
+/** 指标选股列表里的一只股票：用户自己添加，与自选互不干扰 */
+export interface ScreenItem {
+  secId: string
+  code: string
+  name: string
+  market: MarketType
+  sortOrder: number
+  createdAt: string
+  /** 该股票是否参与金叉死叉提醒（false = 只看行情，不提醒） */
+  alertsEnabled: boolean
+}
+
+/** 金叉死叉信号类型（基于 5 分钟 K 线，MACD(12,26,9) / KDJ(9,3,3)） */
+export type CrossSignal = 'macdGolden' | 'macdDeath' | 'kdjGolden' | 'kdjDeath'
+
+/** 指标当前多空状态：金叉态 / 死叉态 / 持平（与"本根是否发生交叉"是两回事） */
+export type CrossState = 'golden' | 'death' | 'flat'
+
+/** 金叉死叉的方向：金叉=up，死叉=down（复用现有涨/跌音效与桌宠动作） */
+export function crossDirection(s: CrossSignal): 'up' | 'down' {
+  return s === 'macdGolden' || s === 'kdjGolden' ? 'up' : 'down'
+}
+
+/** 信号的中文展示名 */
+export function crossLabel(s: CrossSignal): string {
+  return {
+    macdGolden: 'MACD 金叉', macdDeath: 'MACD 死叉',
+    kdjGolden: 'KDJ 金叉', kdjDeath: 'KDJ 死叉',
+  }[s]
+}
+
+/** 一次已落库的金叉死叉信号 */
+export interface ScreenSignal {
+  id: number
+  secId: string
+  secName: string
+  signal: CrossSignal
+  /** 触发信号的那根已收盘 5 分钟 K 线时间 */
+  barTime: string
+  price: number | null
+  triggeredAt: string
+}
+
+/** 某只股票当前的多空状态（供面板展示，非触发事件） */
+export interface ScreenState {
+  secId: string
+  macd: 'golden' | 'death' | 'flat' | null
+  kdj: 'golden' | 'death' | 'flat' | null
+  /** 最近一根已参与判定的 K 线时间（用于避免同一根 K 线重复触发） */
+  barTime: string | null
+  computedAt: number | null
 }
 
 /**
@@ -321,6 +377,8 @@ export interface AppSettings {
   pnlChipEnabled: boolean
   /** 盘中桌宠头顶「实时收益」胶囊（默认开） */
   livePnlEnabled: boolean
+  /** 指标选股的金叉死叉提醒总开关（默认开；每只股票还有独立开关） */
+  screenAlertEnabled: boolean
   /** 默认休息时段是否已并入免打扰列表（一次性迁移标记，避免用户删光后又被塞回来） */
   restRangesSeeded?: boolean
 }
@@ -369,6 +427,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   newsTickerEnabled: true,
   pnlChipEnabled: true,
   livePnlEnabled: true,
+  screenAlertEnabled: true,
 }
 
 /* ---------- IPC channel 白名单 ---------- */
@@ -380,6 +439,12 @@ export const IPC = {
     watchlistRemove: 'watchlist/remove',
     watchlistReorder: 'watchlist/reorder',
     watchlistSetPosition: 'watchlist/setPosition',
+    screenList: 'screen/list',
+    screenAdd: 'screen/add',
+    screenRemove: 'screen/remove',
+    screenSetAlerts: 'screen/setAlerts',
+    screenStates: 'screen/states',
+    screenSignals: 'screen/signals',
     searchSuggest: 'search/suggest',
     rulesUpsert: 'rules/upsert',
     rulesDelete: 'rules/delete',
@@ -418,6 +483,10 @@ export const IPC = {
   } as const,
   push: {
     quoteSnapshot: 'quote:snapshot',
+    /** 指标选股列表的实时行情（与自选分开推送，避免污染组合盈亏和常显气泡） */
+    screenQuote: 'screen:quote',
+    /** 金叉死叉信号实时推送 */
+    screenSignal: 'screen:signal',
     alertTriggered: 'alert:triggered',
     systemNotice: 'system:notice',
     petState: 'pet:state',
@@ -434,6 +503,12 @@ export type IpcInvokeMap = {
   [IPC.invoke.watchlistRemove]: (secId: string) => void
   [IPC.invoke.watchlistReorder]: (secIds: string[]) => void
   [IPC.invoke.watchlistSetPosition]: (secId: string, shares: number, costPrice: number) => void
+  [IPC.invoke.screenList]: () => ScreenItem[]
+  [IPC.invoke.screenAdd]: (secId: string, name: string, market: MarketType) => ScreenItem
+  [IPC.invoke.screenRemove]: (secId: string) => void
+  [IPC.invoke.screenSetAlerts]: (secId: string, enabled: boolean) => void
+  [IPC.invoke.screenStates]: () => ScreenState[]
+  [IPC.invoke.screenSignals]: (limit?: number) => ScreenSignal[]
   [IPC.invoke.searchSuggest]: (keyword: string) => SuggestItem[]
   [IPC.invoke.rulesUpsert]: (rule: AlertRule) => void
   [IPC.invoke.rulesDelete]: (ruleId: string) => void
